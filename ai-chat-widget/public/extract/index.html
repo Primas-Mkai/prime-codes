@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Menos Books: receipts into clean rows (fictional demo)</title>
+<meta name="description" content="A fictional demo: upload a sample receipt and get clean rows you can check, edit and download as CSV.">
+<meta name="robots" content="noindex, nofollow">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip-link" href="#main">Skip to the upload</a>
+
+<header class="masthead">
+  <div class="wrap masthead-inner">
+    <p class="brand">Menos Books</p>
+    <p class="promise">Turns receipts into clean rows.</p>
+  </div>
+</header>
+
+<div class="notice">
+  <p class="wrap">Menos Books is a fictional demo. Please use only the sample receipts or fake documents. Do not upload real receipts: this demo uses a free AI service that may use uploads to improve its products.</p>
+</div>
+
+<main id="main" class="wrap">
+  <section class="upload" aria-labelledby="upload-title">
+    <h1 id="upload-title">Read a receipt</h1>
+
+    <div class="dropzone" id="dropzone">
+      <p class="drop-text">Drop a receipt here, or</p>
+      <input class="file-input" id="file-input" type="file" accept="image/png,image/jpeg,image/webp,application/pdf">
+      <label class="btn btn-primary" id="file-label" for="file-input">Choose a file</label>
+      <p class="drop-hint" id="drop-hint">JPG, PNG, WEBP or PDF, under 3 MB.</p>
+    </div>
+
+    <div class="samples">
+      <h2 class="small-title" id="samples-title">Or try a sample</h2>
+      <ul class="sample-list" id="sample-list" aria-labelledby="samples-title"></ul>
+    </div>
+
+    <div class="status-area" id="status-area">
+      <p class="progress-text" id="progress-text" aria-live="polite"></p>
+      <div class="progress" id="progress" hidden><span class="progress-bar"></span></div>
+      <p class="error-text" id="error-text" aria-live="polite"></p>
+    </div>
+  </section>
+
+  <section class="result" id="result" aria-labelledby="result-title" hidden>
+    <div class="result-head">
+      <h2 id="result-title">Your receipt</h2>
+      <div class="result-actions">
+        <button class="btn btn-primary" id="csv-button" type="button" aria-describedby="csv-note">Download CSV</button>
+        <button class="btn btn-quiet" id="reset-button" type="button">Start over</button>
+      </div>
+    </div>
+    <p class="csv-note" id="csv-note"></p>
+
+    <div class="result-grid">
+      <aside class="original" id="original" aria-label="The original file"></aside>
+
+      <div class="reading" id="reading">
+        <div class="badge-row">
+          <p class="badge" id="badge"></p>
+          <p class="sr-only" id="sr-status" aria-live="polite"></p>
+        </div>
+        <ul class="flags" id="flags" aria-label="Things to check"></ul>
+        <p class="edit-hint">Every value can be edited. The checks run again as you type.</p>
+        <div id="sheet"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="how" aria-labelledby="how-title">
+    <h2 id="how-title">How it works</h2>
+    <ol>
+      <li><strong>The AI reads the receipt.</strong> It copies what is printed, even when a number looks wrong.</li>
+      <li><strong>The code checks the arithmetic.</strong> It, not the AI, adds up the lines, the subtotal and the total, and flags whatever does not add up.</li>
+      <li><strong>You decide.</strong> Fix any value, watch the checks update, then download the rows as a CSV file.</li>
+    </ol>
+    <p>Nothing is stored: the receipt and the result exist only on this page until you close it.</p>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Menos Books is a fictional demo made for a portfolio project.</p>
+    <p>&copy; <span id="year"></span> Menos Books (fictional demo)</p>
+  </div>
+</footer>
+
+<script src="/extract/validation.js"></script>
+<script src="script.js"></script>
+</body>
+</html>

@@ -4,6 +4,7 @@ const path = require("path");
 const crypto = require("crypto");
 const { validateLead } = require("./lead-validation");
 const { deliverLead } = require("./lead-delivery");
+const { normaliseDocument, checkDocument, isNotAReceipt } = require("./extract-validation");
 
 // --- tiny .env loader (reads .env into process.env, no installs needed) ---
 function loadEnvFile(filePath) {
@@ -64,6 +65,15 @@ const LEAD_RATE_LIMIT_WINDOW_MS = Number(process.env.LEAD_RATE_LIMIT_WINDOW_MS) 
 const LEAD_GLOBAL_LIMIT_MAX = Number(process.env.LEAD_GLOBAL_LIMIT_MAX) || 50;
 const LEAD_GLOBAL_LIMIT_WINDOW_MS = Number(process.env.LEAD_GLOBAL_LIMIT_WINDOW_MS) || 60 * 60 * 1000;
 
+// Document extraction (POST /api/extract): tight limits, because it uses the free Gemini tier.
+const EXTRACT_RATE_LIMIT_MAX = Number(process.env.EXTRACT_RATE_LIMIT_MAX) || 5;
+const EXTRACT_RATE_LIMIT_WINDOW_MS = Number(process.env.EXTRACT_RATE_LIMIT_WINDOW_MS) || 60 * 60 * 1000;
+const EXTRACT_GLOBAL_LIMIT_MAX = Number(process.env.EXTRACT_GLOBAL_LIMIT_MAX) || 60;
+const EXTRACT_GLOBAL_LIMIT_WINDOW_MS = Number(process.env.EXTRACT_GLOBAL_LIMIT_WINDOW_MS) || 24 * 60 * 60 * 1000;
+const EXTRACT_MAX_BODY_BYTES = 4.5 * 1024 * 1024; // JSON with a base64 file; other endpoints keep MAX_BODY_BYTES
+const EXTRACT_MAX_FILE_BYTES = 3 * 1024 * 1024; // a business config can only lower this
+const EXTRACT_MIME_TYPES = ["image/png", "image/jpeg", "image/webp", "application/pdf"];
+
 // --- businesses: one folder each, loaded once at startup ---------------------
 // businesses/<id>/info.txt (system prompt text) and businesses/<id>/config.json.
 const DEFAULT_BUSINESS = "daily-grind";
@@ -78,6 +88,21 @@ function getLeadConfig(config) {
   // Optional short note the widget shows after a successful send: 1 to 120 characters once cleaned.
   const note = typeof lc.successNote === "string" ? lc.successNote.replace(/[\u0000-\u001F\u007F-\u009F]/g, " ").replace(/ {2,}/g, " ").trim() : "";
   return { interests, ...(note.length >= 1 && note.length <= 120 && { successNote: note }) };
+}
+
+// Returns the validated extraction settings of a business, or null when it has none that can be used.
+function getExtractConfig(config) {
+  const x = config && config.extract;
+  if (!x || typeof x !== "object") return null;
+  const mimeTypes = Array.isArray(x.mimeTypes) ? x.mimeTypes.filter((m) => EXTRACT_MIME_TYPES.includes(m)) : [];
+  if (!mimeTypes.length) return null;
+  const maxFileBytes = Number.isInteger(x.maxFileBytes) && x.maxFileBytes > 0 ? Math.min(x.maxFileBytes, EXTRACT_MAX_FILE_BYTES) : EXTRACT_MAX_FILE_BYTES;
+  return {
+    documentType: safeText(x.documentType, 40, "receipt"),
+    currency: safeText(x.currency, 8, "TZS"),
+    maxFileBytes,
+    mimeTypes,
+  };
 }
 
 function loadBusinesses() {
@@ -95,6 +120,8 @@ function loadBusinesses() {
     loaded[id] = { info, config: JSON.parse(fs.readFileSync(configPath, "utf8")) };
     // Lead capture is opt-in: only businesses with leadCapture.enabled get the tool and /api/lead.
     loaded[id].lead = getLeadConfig(loaded[id].config);
+    // "extract" businesses read uploaded receipts (POST /api/extract); they are neither chat, document nor lead businesses.
+    loaded[id].extract = loaded[id].config.mode === "extract" ? getExtractConfig(loaded[id].config) : null;
     // "document" businesses also load document.txt (a missing mode means a normal "chat" business).
     if (loaded[id].config.mode === "document") loaded[id].doc = loadDocument(id);
   }
@@ -220,10 +247,17 @@ try {
   process.exit(1);
 }
 
+const EXTRACT_VALIDATION_FILE = path.join(__dirname, "extract-validation.js"); // the only file served from outside public/
+
 const CONTENT_TYPES = {
   ".html": "text/html",
   ".css": "text/css",
   ".js": "text/javascript",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".pdf": "application/pdf",
 };
 
 function sendJson(res, status, obj, extraHeaders = {}) {
@@ -286,20 +320,27 @@ function serveStaticFile(req, res) {
 }
 
 // --- calling Gemini, with fallback ------------------------------------------
-// options (all optional): temperature, jsonMode (ask for a JSON object), meta (receives { model }),
+// options (all optional): temperature, jsonMode (ask for a JSON object), meta (receives { model, usage }),
 // tools + toolChoice (function calling), returnMessage (return the whole message instead of just its text),
 // deadline (epoch ms by which the whole call must be finished, so several calls can share one time budget).
+// Callers with their own limits can also pass models (array), attemptTimeoutMs, totalTimeoutMs and maxRounds,
+// and quiet (log only statuses, never Google's answer). A thrown error carries lastStatus (HTTP status or error name).
 async function askGemini(messages, options = {}) {
+  const models = options.models || MODELS;
+  const attemptTimeoutMs = options.attemptTimeoutMs || AI_ATTEMPT_TIMEOUT_MS;
+  const totalTimeoutMs = options.totalTimeoutMs || AI_TOTAL_TIMEOUT_MS;
+  const maxRounds = options.maxRounds || MAX_ROUNDS;
   const startedAt = Date.now();
   const timeLeft = () =>
     Math.min(
-      AI_TOTAL_TIMEOUT_MS - (Date.now() - startedAt),
+      totalTimeoutMs - (Date.now() - startedAt),
       options.deadline !== undefined ? options.deadline - Date.now() : Infinity
     );
   let lastError;
-  for (let round = 1; round <= MAX_ROUNDS; round++) {
-    for (const model of MODELS) {
-      if (timeLeft() <= 0) throw new Error(`AI provider failed (out of time, last status ${lastError})`);
+  const failure = (reason) => Object.assign(new Error(`AI provider failed (${reason})`), { lastStatus: lastError });
+  for (let round = 1; round <= maxRounds; round++) {
+    for (const model of models) {
+      if (timeLeft() <= 0) throw failure(`out of time, last status ${lastError}`);
 
       let response, data;
       try {
@@ -316,7 +357,7 @@ async function askGemini(messages, options = {}) {
             ...(options.jsonMode && { response_format: { type: "json_object" } }),
             ...(options.tools && { tools: options.tools, tool_choice: options.toolChoice || "auto" }),
           }),
-          signal: AbortSignal.timeout(Math.min(AI_ATTEMPT_TIMEOUT_MS, timeLeft())),
+          signal: AbortSignal.timeout(Math.min(attemptTimeoutMs, timeLeft())),
         });
         data = await response.json();
       } catch (err) {
@@ -327,26 +368,29 @@ async function askGemini(messages, options = {}) {
       }
 
       if (response.ok) {
-        if (model !== MODELS[0]) console.log(`Fallback model used: ${model}`);
-        if (options.meta) options.meta.model = model;
+        if (model !== models[0]) console.log(`Fallback model used: ${model}`);
+        if (options.meta) {
+          options.meta.model = model;
+          if (data && data.usage && typeof data.usage === "object") options.meta.usage = data.usage;
+        }
         return options.returnMessage ? data.choices[0].message : data.choices[0].message.content;
       }
 
-      console.error(`Gemini error (${model}):`, response.status, JSON.stringify(data));
+      console.error(`Gemini error (${model}):`, response.status, options.quiet ? "" : JSON.stringify(data));
       lastError = response.status;
       // Only 503 (overloaded) and 429 (rate limit) are worth trying another model for.
-      if (response.status !== 503 && response.status !== 429) throw new Error(`AI provider failed (last status ${lastError})`);
+      if (response.status !== 503 && response.status !== 429) throw failure(`last status ${lastError}`);
     }
 
     // Every model failed with a retryable error: pause, then go through the list once more.
-    if (round < MAX_ROUNDS && timeLeft() > ROUND_PAUSE_MS) {
+    if (round < maxRounds && timeLeft() > ROUND_PAUSE_MS) {
       console.log("All models busy, retrying in 1.5s");
       await new Promise((resolve) => setTimeout(resolve, ROUND_PAUSE_MS));
     } else {
       break;
     }
   }
-  throw new Error(`AI provider failed (last status ${lastError})`);
+  throw failure(`last status ${lastError}`);
 }
 
 // --- CORS ---------------------------------------------------------------------
@@ -431,6 +475,13 @@ const leadLimiter = makeRateLimiter({
   perWindowMs: LEAD_RATE_LIMIT_WINDOW_MS,
   globalMax: LEAD_GLOBAL_LIMIT_MAX,
   globalWindowMs: LEAD_GLOBAL_LIMIT_WINDOW_MS,
+});
+
+const extractLimiter = makeRateLimiter({
+  perMax: EXTRACT_RATE_LIMIT_MAX,
+  perWindowMs: EXTRACT_RATE_LIMIT_WINDOW_MS,
+  globalMax: EXTRACT_GLOBAL_LIMIT_MAX,
+  globalWindowMs: EXTRACT_GLOBAL_LIMIT_WINDOW_MS,
 });
 
 // Used by /api/chat and /api/ask-document.
@@ -597,6 +648,10 @@ function handleChat(req, res, corsHeaders) {
     // The id is only ever used as a key into the in-memory object, never to build a path.
     if (!Object.prototype.hasOwnProperty.call(BUSINESSES, businessId)) {
       return sendJson(res, 400, { error: "Unknown business." }, corsHeaders);
+    }
+    // Extract businesses only read uploaded receipts (/api/extract), never plain chat.
+    if (BUSINESSES[businessId].config.mode === "extract") {
+      return sendJson(res, 400, { error: "This assistant reads uploaded receipts. Please use the upload option." }, corsHeaders);
     }
     // Document businesses are answered by /api/ask-document, never by plain chat.
     if (BUSINESSES[businessId].config.mode === "document") {
@@ -839,6 +894,180 @@ function handleLead(req, res, corsHeaders) {
   });
 }
 
+// --- POST /api/extract: read an uploaded receipt (image or PDF) and return clean, checked rows ------------
+// Nothing is stored. Never log the document, the base64 data, any extracted value or the visitor's address:
+// only the business id, the outcome, the file type and size, the number of flags, timing and token counts.
+function extractSettings() {
+  // Read at call time so they can be changed without restarting (and tested).
+  const models = (process.env.EXTRACT_MODELS || "gemini-3.5-flash-lite,gemini-3.5-flash").split(",").map((m) => m.trim()).filter(Boolean);
+  return {
+    models: models.length ? models : ["gemini-3.5-flash-lite", "gemini-3.5-flash"],
+    attemptTimeoutMs: Number(process.env.EXTRACT_ATTEMPT_TIMEOUT_MS) || 20000,
+    totalTimeoutMs: Number(process.env.EXTRACT_TOTAL_TIMEOUT_MS) || 40000,
+  };
+}
+
+// The first bytes of the file must match the type the visitor claimed.
+function matchesFileType(mime, bytes) {
+  switch (mime) {
+    case "image/png":
+      return bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    case "image/jpeg":
+      return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    case "image/webp":
+      return bytes.length >= 12 && bytes.toString("latin1", 0, 4) === "RIFF" && bytes.toString("latin1", 8, 12) === "WEBP";
+    case "application/pdf":
+      return bytes.length >= 4 && bytes.toString("latin1", 0, 4) === "%PDF";
+    default:
+      return false;
+  }
+}
+
+// Plain JSON, or JSON inside a code fence. Returns an object or null.
+function parseModelJson(raw) {
+  if (typeof raw !== "string") return null;
+  const text = raw.trim().replace(/^```[a-zA-Z]*\s*/, "").replace(/\s*```$/, "").trim();
+  try {
+    const value = JSON.parse(text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function handleExtract(req, res, corsHeaders) {
+  const startedAt = Date.now();
+  const retryAfter = extractLimiter.check(clientIp(req));
+  if (retryAfter) {
+    req.resume();
+    return sendJson(
+      res,
+      429,
+      { error: "rate_limited", message: "Too many uploads right now. Please try again later." },
+      { ...corsHeaders, "Retry-After": String(retryAfter) }
+    );
+  }
+
+  const chunks = [];
+  let received = 0;
+  let tooLarge = false;
+  req.on("data", (chunk) => {
+    received += chunk.length;
+    // A body over the limit is thrown away (not kept in memory) but still read to the end, so the visitor gets
+    // the 413 answer instead of a broken connection. Anything far beyond the limit is cut off.
+    if (received > EXTRACT_MAX_BODY_BYTES * 4) return req.destroy();
+    if (tooLarge) return;
+    if (received > EXTRACT_MAX_BODY_BYTES) {
+      tooLarge = true;
+      chunks.length = 0;
+      return;
+    }
+    chunks.push(chunk);
+  });
+
+  req.on("end", async () => {
+    if (tooLarge) return sendJson(res, 413, { error: "too_large", message: "That file is too large." }, corsHeaders);
+    const reject = (status, error, message) => sendJson(res, status, { error, message }, corsHeaders);
+
+    let parsed = null;
+    try {
+      parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    } catch (err) {
+      parsed = null;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return reject(400, "invalid_request", "The request could not be read.");
+
+    // The id is only ever used as a key into the in-memory object, never to build a path.
+    if (typeof parsed.business !== "string" || !Object.prototype.hasOwnProperty.call(BUSINESSES, parsed.business)) {
+      return reject(400, "unknown_business", "Unknown business.");
+    }
+    const businessId = parsed.business;
+    const business = BUSINESSES[businessId];
+    if (business.config.mode !== "extract" || !business.extract) {
+      return reject(400, "not_supported", "This assistant does not read uploaded documents.");
+    }
+
+    // ---- the file
+    const file = parsed.file;
+    if (!file || typeof file !== "object" || typeof file.mime !== "string" || typeof file.data !== "string") {
+      return reject(400, "invalid_file", "Please send a file with its type and data.");
+    }
+    if (!business.extract.mimeTypes.includes(file.mime)) {
+      return reject(400, "unsupported_type", "That file type is not supported. Please upload a PNG, JPEG, WEBP or PDF.");
+    }
+    if (!file.data.length || file.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(file.data)) {
+      return reject(400, "invalid_file", "The file data is not valid.");
+    }
+    const padding = file.data.endsWith("==") ? 2 : file.data.endsWith("=") ? 1 : 0;
+    const size = (file.data.length / 4) * 3 - padding;
+    if (size > business.extract.maxFileBytes) {
+      return reject(413, "too_large", `That file is too large. The limit is ${Math.floor(business.extract.maxFileBytes / 1024 / 1024)} MB.`);
+    }
+    const bytes = Buffer.from(file.data, "base64");
+    if (!matchesFileType(file.mime, bytes)) {
+      return reject(400, "invalid_file", "The file does not look like a real " + file.mime.split("/")[1].toUpperCase() + " file.");
+    }
+
+    const log = (outcome, extra = "") =>
+      console.log(`extract business=${businessId} outcome=${outcome} type=${file.mime} bytes=${size} ms=${Date.now() - startedAt}${extra}`);
+
+    // ---- ask the model (a second try only if the answer is not JSON)
+    const settings = extractSettings();
+    const deadline = startedAt + settings.totalTimeoutMs;
+    const messages = [
+      { role: "system", content: business.info },
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "Extract the data from this receipt." },
+          { type: "image_url", image_url: { url: `data:${file.mime};base64,${file.data}` } },
+        ],
+      },
+    ];
+    const meta = {};
+    let answer = null;
+    for (let attempt = 1; attempt <= 2 && !answer; attempt++) {
+      if (attempt === 2 && Date.now() >= deadline) break;
+      let raw;
+      try {
+        raw = await hooks.askGemini(messages, {
+          temperature: 0.1,
+          jsonMode: true,
+          models: settings.models,
+          attemptTimeoutMs: settings.attemptTimeoutMs,
+          totalTimeoutMs: settings.totalTimeoutMs,
+          maxRounds: 1,
+          deadline,
+          meta,
+          quiet: true,
+        });
+      } catch (err) {
+        const quota = err && err.lastStatus === 429;
+        log(quota ? "quota" : "extract_failed", ` status=${err && err.lastStatus}`);
+        return quota
+          ? reject(503, "quota", "The free demo quota is used up for now. Please try again later.")
+          : reject(502, "extract_failed", "The reader is busy right now. Please try again in a moment.");
+      }
+      answer = parseModelJson(raw);
+    }
+    const tokens = meta.usage ? ` tokens=${meta.usage.prompt_tokens || 0}/${meta.usage.completion_tokens || 0}` : "";
+    if (!answer) {
+      log("unreadable_answer", tokens);
+      return reject(502, "extract_failed", "The reader could not understand this document. Please try again.");
+    }
+
+    // ---- clean and check what came back
+    const { document, problems } = normaliseDocument(answer);
+    if (isNotAReceipt(document)) {
+      log("not_a_receipt", tokens);
+      return reject(422, "not_a_receipt", "This does not look like a receipt. Please upload a photo or PDF of a receipt.");
+    }
+    const flags = checkDocument(document, { today: new Date(), problems });
+    log("ok", ` flags=${flags.length}${tokens}`);
+    sendJson(res, 200, { ok: true, document, flags, needsReview: flags.length > 0 }, corsHeaders);
+  });
+}
+
 // --- GET /api/config: the public, whitelisted settings the widget needs ----------
 const DEFAULT_THEME = { primary: "#1F4A3A", accent: "#C9A15A", primaryText: "#FFFFFF", accentText: "#1C1B19" };
 
@@ -873,6 +1102,11 @@ function buildPublicConfig(config) {
       .filter((q) => typeof q === "string" && q.trim())
       .slice(0, 5)
       .map((q) => q.slice(0, 120));
+  }
+  const extract = config.mode === "extract" ? getExtractConfig(config) : null;
+  if (extract) {
+    publicConfig.mode = "extract";
+    publicConfig.extract = { documentType: extract.documentType, currency: extract.currency, maxFileBytes: extract.maxFileBytes, mimeTypes: extract.mimeTypes };
   }
   const lead = getLeadConfig(config);
   if (lead) {
@@ -927,7 +1161,7 @@ function handleDocument(req, res) {
 
 const server = http.createServer((req, res) => {
   const pathname = req.url.split("?")[0];
-  const postRoutes = { "/api/chat": handleChat, "/api/ask-document": handleAskDocument, "/api/lead": handleLead };
+  const postRoutes = { "/api/chat": handleChat, "/api/ask-document": handleAskDocument, "/api/lead": handleLead, "/api/extract": handleExtract };
   if (Object.prototype.hasOwnProperty.call(postRoutes, pathname) && (req.method === "POST" || req.method === "OPTIONS")) {
     const corsHeaders = checkOrigin(req);
     if (!corsHeaders) {
@@ -948,6 +1182,20 @@ const server = http.createServer((req, res) => {
   }
   if (req.method === "GET" && pathname === "/api/document") {
     handleDocument(req, res);
+    return;
+  }
+  // The receipt page runs the same checking rules as the server: this ONE route serves that ONE file
+  // (it lives outside public/, and nothing else outside public/ is ever served).
+  if (req.method === "GET" && pathname === "/extract/validation.js") {
+    fs.readFile(EXTRACT_VALIDATION_FILE, (err, data) => {
+      if (err) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "text/javascript", "Cache-Control": "no-cache" });
+      res.end(data);
+    });
     return;
   }
   if (req.method === "GET") {

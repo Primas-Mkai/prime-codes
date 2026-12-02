@@ -1,0 +1,20 @@
+{
+  "name": "Menos Books",
+  "greeting": "Hi! I'm the Menos Books assistant. Upload a receipt and I'll turn it into clean rows you can check. (Menos Books is a fictional demo company.)",
+  "fallbackContact": "email us at hello@menosbooks.example",
+  "assistantName": "Menos Books assistant",
+  "buttonLabel": "Try Menos Books",
+  "theme": {
+    "primary": "#3B1F5B",
+    "accent": "#F2B84B",
+    "primaryText": "#FFFFFF",
+    "accentText": "#2A1740"
+  },
+  "mode": "extract",
+  "extract": {
+    "documentType": "receipt",
+    "currency": "TZS",
+    "maxFileBytes": 3145728,
+    "mimeTypes": ["image/png", "image/jpeg", "image/webp", "application/pdf"]
+  }
+}

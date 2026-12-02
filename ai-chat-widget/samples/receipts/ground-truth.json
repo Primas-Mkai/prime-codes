@@ -1,0 +1,205 @@
+[
+  {
+    "file": "receipt-01-clean.png",
+    "merchant": "KIBAONI FRESH MART",
+    "date": "2026-11-14",
+    "currency": "TZS",
+    "language": "en",
+    "items": [
+      {
+        "description": "Rice 5kg",
+        "quantity": 1,
+        "unit_price": 14500,
+        "amount": 14500
+      },
+      {
+        "description": "Cooking oil 2L",
+        "quantity": 2,
+        "unit_price": 9800,
+        "amount": 19600
+      },
+      {
+        "description": "Sugar 1kg",
+        "quantity": 3,
+        "unit_price": 3200,
+        "amount": 9600
+      },
+      {
+        "description": "Eggs tray (30)",
+        "quantity": 1,
+        "unit_price": 11000,
+        "amount": 11000
+      },
+      {
+        "description": "Bar soap",
+        "quantity": 2,
+        "unit_price": 1500,
+        "amount": 3000
+      }
+    ],
+    "subtotal": 57700,
+    "tax_amount": 10386,
+    "total": 68086,
+    "payment_method": "CASH",
+    "expected_flags": [],
+    "correct_total": 68086
+  },
+  {
+    "file": "receipt-02-cafe.png",
+    "merchant": "PWANI BITES CAFE",
+    "date": "2026-11-19",
+    "currency": "TZS",
+    "language": "en",
+    "items": [
+      {
+        "description": "Chicken pilau",
+        "quantity": 2,
+        "unit_price": 8000,
+        "amount": 16000
+      },
+      {
+        "description": "Grilled fish",
+        "quantity": 1,
+        "unit_price": 15000,
+        "amount": 15000
+      },
+      {
+        "description": "Fresh juice",
+        "quantity": 3,
+        "unit_price": 3500,
+        "amount": 10500
+      },
+      {
+        "description": "Chapati",
+        "quantity": 4,
+        "unit_price": 1000,
+        "amount": 4000
+      }
+    ],
+    "subtotal": 45500,
+    "tax_amount": 8190,
+    "total": 53690,
+    "payment_method": "MOBILE MONEY",
+    "expected_flags": [],
+    "correct_total": 53690
+  },
+  {
+    "file": "receipt-03-wrong-total.png",
+    "merchant": "MLIMANI HARDWARE SUPPLIES",
+    "date": "2026-11-21",
+    "currency": "TZS",
+    "language": "en",
+    "items": [
+      {
+        "description": "Cement 50kg bag",
+        "quantity": 4,
+        "unit_price": 18500,
+        "amount": 74000
+      },
+      {
+        "description": "Nails 1kg",
+        "quantity": 2,
+        "unit_price": 4500,
+        "amount": 9000
+      },
+      {
+        "description": "Wall paint 4L",
+        "quantity": 1,
+        "unit_price": 52000,
+        "amount": 52000
+      },
+      {
+        "description": "Paint brush",
+        "quantity": 3,
+        "unit_price": 2500,
+        "amount": 7500
+      }
+    ],
+    "subtotal": 142500,
+    "tax_amount": 25650,
+    "total": 163150,
+    "payment_method": "CASH",
+    "expected_flags": [
+      "total_mismatch"
+    ],
+    "correct_total": 168150
+  },
+  {
+    "file": "receipt-04-swahili.png",
+    "merchant": "BAHARI VIFAA VYA OFISI",
+    "date": "2026-11-24",
+    "currency": "TZS",
+    "language": "sw",
+    "items": [
+      {
+        "description": "Daftari kurasa 96",
+        "quantity": 6,
+        "unit_price": 1200,
+        "amount": 7200
+      },
+      {
+        "description": "Kalamu ya wino",
+        "quantity": 10,
+        "unit_price": 500,
+        "amount": 5000
+      },
+      {
+        "description": "Karatasi A4 (ream)",
+        "quantity": 2,
+        "unit_price": 9500,
+        "amount": 19000
+      },
+      {
+        "description": "Gundi",
+        "quantity": 3,
+        "unit_price": 1500,
+        "amount": 4500
+      }
+    ],
+    "subtotal": 35700,
+    "tax_amount": 6426,
+    "total": 42126,
+    "payment_method": "PESA TASLIMU",
+    "expected_flags": [],
+    "correct_total": 42126
+  },
+  {
+    "file": "receipt-05-photo.png",
+    "merchant": "JIRANI ELECTRONICS",
+    "date": "2026-11-26",
+    "currency": "TZS",
+    "language": "en",
+    "items": [
+      {
+        "description": "Phone charger",
+        "quantity": 2,
+        "unit_price": 12000,
+        "amount": 24000
+      },
+      {
+        "description": "USB cable",
+        "quantity": 3,
+        "unit_price": 6000,
+        "amount": 18000
+      },
+      {
+        "description": "Earphones",
+        "quantity": 1,
+        "unit_price": 15000,
+        "amount": 15000
+      },
+      {
+        "description": "Screen protector",
+        "quantity": 2,
+        "unit_price": 5000,
+        "amount": 10000
+      }
+    ],
+    "subtotal": 67000,
+    "tax_amount": 12060,
+    "total": 79060,
+    "payment_method": "CASH",
+    "expected_flags": [],
+    "correct_total": 79060
+  }
+]
